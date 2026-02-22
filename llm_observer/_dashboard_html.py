@@ -107,7 +107,7 @@ tr.clickable{cursor:pointer}
 const $=id=>document.getElementById(id);
 const app=$("app");
 let DATA={overview:null,runs:null,runCache:{}};
-let state={sort:"started_at",sortDir:-1,search:"",modeFilter:""};
+let state={sort:"started_at",sortDir:-1,search:"",modeFilter:"",pipelineFilter:""};
 
 async function api(path){
   const r=await fetch(path);
@@ -133,14 +133,53 @@ async function renderOverview(){
   setActive("overview");
   if(!DATA.overview)DATA.overview=await api("/api/overview");
   const d=DATA.overview;
-  const providers=d.by_provider||{};
-  const maxCalls=Math.max(...Object.values(providers).map(p=>p.calls),1);
-  const timeline=d.cost_timeline||[];
+
+  // Pipeline filter: collect unique pipelines from runs
+  const allRuns=d.runs||[];
+  const pipelines=[...new Set(allRuns.map(r=>r.pipeline_id).filter(Boolean))].sort();
+
+  // Filter runs by selected pipeline
+  let filteredRuns=allRuns;
+  if(state.pipelineFilter){
+    filteredRuns=allRuns.filter(r=>r.pipeline_id===state.pipelineFilter);
+  }
+
+  // Recompute aggregates from filtered runs
+  let totalRuns=filteredRuns.length;
+  let totalCost=0,totalTokens=0,totalCalls=0,totalErrors=0;
+  const providerTotals={};
+  const pipelineTotals={};
+  for(const r of filteredRuns){
+    totalCost+=r.total_cost_usd||0;
+    totalTokens+=(r.total_input_tokens||0)+(r.total_output_tokens||0);
+    totalCalls+=r.total_calls||0;
+    totalErrors+=r.total_errors||0;
+    for(const p of (r.by_provider||[])){
+      const name=p.provider||"unknown";
+      if(!providerTotals[name])providerTotals[name]={calls:0,cost:0};
+      providerTotals[name].calls+=p.call_count||0;
+      providerTotals[name].cost+=p.total_cost_usd||0;
+    }
+    const pid=r.pipeline_id||"unknown";
+    if(!pipelineTotals[pid])pipelineTotals[pid]={runs:0,cost:0,calls:0};
+    pipelineTotals[pid].runs+=1;
+    pipelineTotals[pid].cost+=r.total_cost_usd||0;
+    pipelineTotals[pid].calls+=r.total_calls||0;
+  }
+  const errorRate=totalCalls>0?(totalErrors/totalCalls):0;
+
+  // Build filtered timeline
+  const timeline=[];
+  for(const r of [...filteredRuns].reverse()){
+    timeline.push({mode:r.mode||"?",cost:r.total_cost_usd||0});
+  }
+
+  const maxCalls=Math.max(...Object.values(providerTotals).map(p=>p.calls),1);
   const maxCost=Math.max(...timeline.map(t=>t.cost),0.001);
 
   let providerHTML="";
   const colors={"anthropic":"#6366f1","ollama":"#22c55e","openai":"#f59e0b","google":"#3b82f6"};
-  for(const[name,p]of Object.entries(providers)){
+  for(const[name,p]of Object.entries(providerTotals).sort()){
     const pct=Math.max((p.calls/maxCalls)*100,2);
     const c=colors[name]||"#6366f1";
     providerHTML+=`<div class="provider-bar-row">
@@ -148,6 +187,23 @@ async function renderOverview(){
       <div class="track"><div class="fill" style="width:${pct}%;background:${c}">${p.calls} calls</div></div>
       <span class="stat">${fmtCost(p.cost)}</span>
     </div>`;
+  }
+
+  // Pipeline breakdown
+  let pipelineHTML="";
+  if(Object.keys(pipelineTotals).length>0&&!state.pipelineFilter){
+    const maxPipeRuns=Math.max(...Object.values(pipelineTotals).map(p=>p.runs),1);
+    const pipeColors=["#6366f1","#22c55e","#f59e0b","#3b82f6","#ec4899","#8b5cf6","#14b8a6"];
+    let ci=0;
+    for(const[name,p]of Object.entries(pipelineTotals).sort()){
+      const pct=Math.max((p.runs/maxPipeRuns)*100,4);
+      const c=pipeColors[ci%pipeColors.length];ci++;
+      pipelineHTML+=`<div class="provider-bar-row">
+        <span class="name" title="${esc(name)}">${esc(name.length>12?name.slice(0,12)+"...":name)}</span>
+        <div class="track"><div class="fill" style="width:${pct}%;background:${c}">${p.runs} runs</div></div>
+        <span class="stat">${fmtCost(p.cost)}</span>
+      </div>`;
+    }
   }
 
   let timeHTML="";
@@ -160,16 +216,33 @@ async function renderOverview(){
     </div>`;
   }
 
+  // Pipeline filter pills
+  let pipePills="";
+  if(pipelines.length>1){
+    pipePills=`<div class="search-bar" style="margin-bottom:0"><span style="color:var(--text3);font-size:12px">Pipeline:</span> <span class="pill ${state.pipelineFilter?"":" active"}" data-pipeline="">All</span>`;
+    for(const p of pipelines){
+      pipePills+=` <span class="pill ${state.pipelineFilter===p?"active":""}" data-pipeline="${esc(p)}">${esc(p.length>20?p.slice(0,20)+"...":p)}</span>`;
+    }
+    pipePills+=`</div>`;
+  }
+
   app.innerHTML=`
+    ${pipePills}
     <div class="cards">
-      <div class="card"><div class="label">Total Runs</div><div class="value">${d.total_runs}</div></div>
-      <div class="card"><div class="label">Total Cost</div><div class="value cost">${fmtCost(d.total_cost)}</div></div>
-      <div class="card"><div class="label">Total Tokens</div><div class="value">${fmtTokens(d.total_tokens)}</div></div>
-      <div class="card"><div class="label">Error Rate</div><div class="value ${d.error_rate>0?"error":"success"}">${fmtPct(d.error_rate)}</div></div>
+      <div class="card"><div class="label">Total Runs</div><div class="value">${totalRuns}</div></div>
+      <div class="card"><div class="label">Total Cost</div><div class="value cost">${fmtCost(totalCost)}</div></div>
+      <div class="card"><div class="label">Total Tokens</div><div class="value">${fmtTokens(totalTokens)}</div></div>
+      <div class="card"><div class="label">Error Rate</div><div class="value ${errorRate>0?"error":"success"}">${fmtPct(errorRate)}</div></div>
     </div>
+    ${pipelineHTML?`<div class="chart-section"><h3>Pipeline Breakdown</h3><div class="provider-bars">${pipelineHTML}</div></div>`:""}
     <div class="chart-section"><h3>Provider Breakdown</h3><div class="provider-bars">${providerHTML||'<div class="empty">No data</div>'}</div></div>
     <div class="chart-section"><h3>Cost Over Time</h3><div class="bar-chart">${timeHTML||'<div class="empty">No data</div>'}</div></div>
   `;
+
+  // Pipeline pill click handlers
+  app.querySelectorAll(".pill[data-pipeline]").forEach(p=>{
+    p.addEventListener("click",()=>{state.pipelineFilter=p.dataset.pipeline;renderOverview()});
+  });
 }
 
 // ─── Run List ───
@@ -181,6 +254,7 @@ async function renderRuns(){
   }
   let runs=[...DATA.runs];
   const modes=[...new Set(runs.map(r=>r.mode).filter(Boolean))].sort();
+  const pipelines=[...new Set(runs.map(r=>r.pipeline_id).filter(Boolean))].sort();
 
   if(state.search){
     const q=state.search.toLowerCase();
@@ -188,6 +262,9 @@ async function renderRuns(){
   }
   if(state.modeFilter){
     runs=runs.filter(r=>r.mode===state.modeFilter);
+  }
+  if(state.pipelineFilter){
+    runs=runs.filter(r=>r.pipeline_id===state.pipelineFilter);
   }
 
   const dir=state.sortDir;
@@ -208,6 +285,7 @@ async function renderRuns(){
     const modeClass=r.mode||"test";
     rows+=`<tr class="clickable" data-run="${esc(r.run_id)}">
       <td class="mono">${esc((r.run_id||"").slice(0,12))}</td>
+      <td class="mono" title="${esc(r.pipeline_id||"")}">${esc(truncate(r.pipeline_id||"-",20))}</td>
       <td><span class="mode-badge ${esc(modeClass)}">${esc(r.mode||"-")}</span></td>
       <td class="mono">${fmtTime(r.started_at)}</td>
       <td class="mono">${r.total_calls||0}</td>
@@ -223,14 +301,24 @@ async function renderRuns(){
     pills+=` <span class="pill ${state.modeFilter===m?"active":""}" data-mode="${esc(m)}">${esc(m)}</span>`;
   }
 
+  let pipePills="";
+  if(pipelines.length>1){
+    pipePills=`<span style="color:var(--text3);font-size:12px;margin-left:8px">Pipeline:</span> <span class="pill ${state.pipelineFilter?"":" active"}" data-pipeline="">All</span>`;
+    for(const p of pipelines){
+      pipePills+=` <span class="pill ${state.pipelineFilter===p?"active":""}" data-pipeline="${esc(p)}">${esc(truncate(p,20))}</span>`;
+    }
+  }
+
   app.innerHTML=`
     <div class="search-bar">
       <input type="text" placeholder="Search runs..." id="run-search" value="${esc(state.search)}">
       ${pills}
+      ${pipePills}
     </div>
     <table>
       <thead><tr>
         ${th("run_id","Run ID")}
+        ${th("pipeline_id","Pipeline")}
         ${th("mode","Mode")}
         ${th("started_at","Started")}
         ${th("total_calls","Calls")}
@@ -239,7 +327,7 @@ async function renderRuns(){
         ${th("total_errors","Errors")}
         ${th("total_latency_ms","Duration")}
       </tr></thead>
-      <tbody>${rows||'<tr><td colspan="8" class="empty">No runs found</td></tr>'}</tbody>
+      <tbody>${rows||'<tr><td colspan="9" class="empty">No runs found</td></tr>'}</tbody>
     </table>
   `;
 
@@ -254,6 +342,9 @@ async function renderRuns(){
   });
   app.querySelectorAll(".pill[data-mode]").forEach(p=>{
     p.addEventListener("click",()=>{state.modeFilter=p.dataset.mode;renderRuns()});
+  });
+  app.querySelectorAll(".pill[data-pipeline]").forEach(p=>{
+    p.addEventListener("click",()=>{state.pipelineFilter=p.dataset.pipeline;renderRuns()});
   });
   app.querySelectorAll("tr.clickable").forEach(tr=>{
     tr.addEventListener("click",()=>{location.hash="#/runs/"+tr.dataset.run});
@@ -324,9 +415,10 @@ async function renderRunDetail(runId){
 
   app.innerHTML=`
     <div class="back-btn" id="back-btn">\u2190 Back to runs</div>
-    <div style="display:flex;align-items:center;gap:12px;margin-bottom:12px">
+    <div style="display:flex;align-items:center;gap:12px;margin-bottom:12px;flex-wrap:wrap">
       <h2 style="font-size:18px">Run <span class="mono">${esc((s.run_id||"").slice(0,12))}</span></h2>
       <span class="mode-badge ${esc(s.mode||"test")}">${esc(s.mode||"-")}</span>
+      ${s.pipeline_id?`<span class="mono" style="font-size:12px;background:var(--surface2);padding:2px 8px;border-radius:4px;color:var(--text2)" title="${esc(s.pipeline_id)}">${esc(truncate(s.pipeline_id,24))}${s.pipeline_version?" v"+esc(s.pipeline_version):""}</span>`:""}
       <span style="color:var(--text3);font-size:13px">${fmtTime(s.started_at)}</span>
     </div>
     <div class="cards">

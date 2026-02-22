@@ -136,6 +136,7 @@ def _aggregate_summaries(runs: list[dict[str, Any]]) -> dict[str, Any]:
             "run_id": r.get("run_id", ""),
             "started_at": r.get("started_at", ""),
             "mode": r.get("mode", ""),
+            "pipeline_id": r.get("pipeline_id", ""),
             "cost": r.get("total_cost_usd", 0.0),
         })
 
