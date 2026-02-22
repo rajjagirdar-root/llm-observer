@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=68.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "llm-observer"
+version = "0.1.0"
+description = "Standalone LLM observability library — cost tracking, output fingerprinting, drift detection"
+readme = "README.md"
+requires-python = ">=3.10"
+license = {text = "MIT"}
+
+[project.optional-dependencies]
+supabase = ["supabase>=2.0"]
+console = ["rich>=13.0"]
+prometheus = ["prometheus-client>=0.20"]
+all = ["supabase>=2.0", "rich>=13.0", "prometheus-client>=0.20"]
+
+[project.scripts]
+llm-observer = "llm_observer.__main__:main"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["llm_observer*"]
+
+[tool.setuptools.package-data]
+llm_observer = ["py.typed"]
